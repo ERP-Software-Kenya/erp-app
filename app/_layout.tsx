@@ -51,13 +51,15 @@ function RootNavigator(): React.ReactElement {
   const segments = useSegments();
   const isInviteRoute = (segments as readonly string[]).includes('invite');
   const { isLoaded, isSignedIn, userId: clerkUserId, getToken } = useAuth();
-  const { signOut } = useClerk();
+  const { signOut, user: clerkUser } = useClerk();
   const { isReady, role, isOnboarded, setProfile, markReady, clearAuth } = useAuthStore();
   const { loadFromStorage, flush, clear: clearQueue } = useQueueStore();
   const appState = useRef(AppState.currentState);
   const lastClerkUserId = useRef<string | null>(null);
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [latestRelease, setLatestRelease] = useState<ReleaseMetadata | null>(null);
+  // null = bootstrap hasn't checked yet; false = no Clerk org (show wizard); true = already in a Clerk org (show pending-role)
+  const [hasClerkOrg, setHasClerkOrg] = useState<boolean | null>(null);
 
   const bootstrap = useCallback(async (): Promise<void> => {
     if (!isSignedIn) {
@@ -66,6 +68,7 @@ function RootNavigator(): React.ReactElement {
       clearQueue();
       clearActiveTripId();
       clearAuth();
+      setHasClerkOrg(null);
       lastClerkUserId.current = null;
       return;
     }
@@ -81,7 +84,12 @@ function RootNavigator(): React.ReactElement {
     if (!profile.isOnboarded) {
       queryClient.clear();
       await persister.removeClient();
-      markReady(); router.replace('/(auth)/onboarding'); return;
+      const memberships = await clerkUser?.getOrganizationMemberships?.();
+      const isInvitedStaff = (memberships?.data?.length ?? 0) > 0;
+      setHasClerkOrg(isInvitedStaff);
+      markReady();
+      router.replace(isInvitedStaff ? '/(auth)/pending-role' : '/(auth)/onboarding');
+      return;
     }
     if (!profile.roles.some(r => ['packer','driver','org-admin','branch-manager','super-admin'].includes(r))) {
       // Clear stale cache — user has no org/role so any persisted data belongs to a prior session
@@ -93,7 +101,7 @@ function RootNavigator(): React.ReactElement {
     await upsertDeviceSessionApi(await getDeviceSession());
     await registerExpoToken();
     await flush();
-  }, [isSignedIn, clerkUserId, clearAuth, clearQueue, setProfile, flush]);
+  }, [isSignedIn, clerkUserId, clerkUser, clearAuth, clearQueue, setProfile, flush]);
 
   useEffect(() => {
     void (async (): Promise<void> => {
@@ -177,7 +185,8 @@ function RootNavigator(): React.ReactElement {
       return;
     }
     if (!isOnboarded) {
-      router.replace('/(auth)/onboarding');
+      if (hasClerkOrg === null) return; // bootstrap hasn't finished checking Clerk memberships yet
+      router.replace(hasClerkOrg ? '/(auth)/pending-role' : '/(auth)/onboarding');
       return;
     }
     if (role === 'packer') {
@@ -193,7 +202,7 @@ function RootNavigator(): React.ReactElement {
     } else {
       router.replace('/(auth)/pending-role');
     }
-  }, [isLoaded, isReady, isSignedIn, role, bootstrapError, isInviteRoute, isOnboarded]);
+  }, [isLoaded, isReady, isSignedIn, role, bootstrapError, isInviteRoute, isOnboarded, hasClerkOrg]);
 
   if (latestRelease !== null) {
     return <UpdateRequired latest={latestRelease} />;
