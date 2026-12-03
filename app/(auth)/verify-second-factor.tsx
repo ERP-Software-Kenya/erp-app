@@ -14,61 +14,43 @@ function clerkMsg(error: unknown, fallback: string): string {
 
 export default function VerifySecondFactorScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
-  const { signIn, fetchStatus } = useSignIn();
+  const { signIn, setActive, isLoaded } = useSignIn();
   const [code, setCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [resending, setResending] = useState(false);
 
-  const handleVerify = async () => {
-    if (fetchStatus !== 'idle') return;
+  const handleVerify = async (): Promise<void> => {
+    if (!isLoaded || loading) return;
     setLoading(true);
     try {
-      console.log('[2FA] verifyEmailCode() start, code length=', code.trim().length, 'signIn.status=', signIn.status);
-      const { error } = await signIn.mfa.verifyEmailCode({ code: code.trim() });
-      console.log('[2FA] verifyEmailCode() done, status=', signIn.status, 'error=', JSON.stringify(error));
-      if (error) {
-        const msg = clerkMsg(error, 'Invalid or expired code.');
-        console.log('[2FA] verify error msg=', msg);
-        // Session expired / invalid — force a clean re-login
-        if (msg.toLowerCase().includes('signup') || msg.toLowerCase().includes('complete')) {
-          Alert.alert('Session expired', 'Please sign in again.', [
-            { text: 'OK', onPress: () => router.replace('/(auth)/login') },
-          ]);
-          return;
-        }
-        Alert.alert('Verification failed', msg);
-        return;
-      }
-      if (signIn.status === 'complete') {
-        console.log('[2FA] status=complete, finalizing');
-        await signIn.finalize();
+      const result = await signIn.attemptSecondFactor({ strategy: 'email_code', code: code.trim() });
+      if (result.status === 'complete') {
+        await setActive({ session: result.createdSessionId });
         router.replace('/');
       } else {
-        console.log('[2FA] unexpected status=', signIn.status);
-        Alert.alert('Verification failed', `Unexpected status: ${signIn.status}`);
+        Alert.alert('Verification failed', `Unexpected status: ${result.status}`);
       }
     } catch (err) {
-      console.log('[2FA] caught error=', err);
       Alert.alert('Verification failed', clerkMsg(err, 'Invalid or expired code.'));
     } finally {
       setLoading(false);
     }
   };
 
-  const handleResend = async () => {
-    if (fetchStatus !== 'idle') return;
+  const handleResend = async (): Promise<void> => {
+    if (!isLoaded || resending) return;
     setResending(true);
     try {
-      console.log('[2FA] resend sendEmailCode() start, signIn.status=', signIn.status);
-      const { error } = await signIn.mfa.sendEmailCode();
-      console.log('[2FA] resend done, error=', JSON.stringify(error));
-      if (error) {
-        Alert.alert('Error', clerkMsg(error, 'Could not resend code.'));
-        return;
+      const emailFactor = signIn.supportedSecondFactors?.find(
+        (f) => f.strategy === 'email_code',
+      ) as { strategy: 'email_code'; emailAddressId: string } | undefined;
+      if (emailFactor?.emailAddressId) {
+        await signIn.prepareSecondFactor({ strategy: 'email_code', emailAddressId: emailFactor.emailAddressId });
+        Alert.alert('Code sent', 'A new verification code has been sent to your email.');
+      } else {
+        Alert.alert('Error', 'No email verification method available.');
       }
-      Alert.alert('Code sent', 'A new verification code has been sent to your email.');
     } catch (err) {
-      console.log('[2FA] resend caught error=', err);
       Alert.alert('Error', clerkMsg(err, 'Could not resend code.'));
     } finally {
       setResending(false);

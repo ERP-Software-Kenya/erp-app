@@ -52,7 +52,7 @@ function RootNavigator(): React.ReactElement {
   const isInviteRoute = (segments as readonly string[]).includes('invite');
   const { isLoaded, isSignedIn, userId: clerkUserId, getToken } = useAuth();
   const { signOut } = useClerk();
-  const { isReady, role, setProfile, markReady, clearAuth } = useAuthStore();
+  const { isReady, role, isOnboarded, setProfile, markReady, clearAuth } = useAuthStore();
   const { loadFromStorage, flush, clear: clearQueue } = useQueueStore();
   const appState = useRef(AppState.currentState);
   const lastClerkUserId = useRef<string | null>(null);
@@ -78,6 +78,11 @@ function RootNavigator(): React.ReactElement {
     setBootstrapError(null);
     await syncUserApi();
     const profile = await getMeApi();
+    if (!profile.isOnboarded) {
+      queryClient.clear();
+      await persister.removeClient();
+      markReady(); router.replace('/(auth)/onboarding'); return;
+    }
     if (!profile.roles.some(r => ['packer','driver','org-admin','branch-manager','super-admin'].includes(r))) {
       // Clear stale cache — user has no org/role so any persisted data belongs to a prior session
       queryClient.clear();
@@ -171,6 +176,10 @@ function RootNavigator(): React.ReactElement {
       router.replace('/(auth)/login');
       return;
     }
+    if (!isOnboarded) {
+      router.replace('/(auth)/onboarding');
+      return;
+    }
     if (role === 'packer') {
       router.replace('/(picker)');
     } else if (role === 'driver') {
@@ -184,7 +193,7 @@ function RootNavigator(): React.ReactElement {
     } else {
       router.replace('/(auth)/pending-role');
     }
-  }, [isLoaded, isReady, isSignedIn, role, bootstrapError, isInviteRoute]);
+  }, [isLoaded, isReady, isSignedIn, role, bootstrapError, isInviteRoute, isOnboarded]);
 
   if (latestRelease !== null) {
     return <UpdateRequired latest={latestRelease} />;
