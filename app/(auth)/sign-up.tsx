@@ -9,7 +9,7 @@ import { useSignUp, useOAuth } from '@clerk/expo';
 import * as Linking from 'expo-linking';
 
 type AuthMethod = 'password' | 'otp';
-type OtpStage = 'send' | 'verify' | 'set-password';
+type OtpStage = 'send' | 'verify';
 
 function clerkMsg(error: unknown, fallback: string): string {
   const e = error as { errors?: { code?: string; message?: string; longMessage?: string }[] };
@@ -25,7 +25,7 @@ function clerkCode(error: unknown): string {
 
 export default function SignUpScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
-  const { signUp, setActive, fetchStatus } = useSignUp();
+  const { signUp, setActive, isLoaded } = useSignUp();
   const { startOAuthFlow } = useOAuth({ strategy: 'oauth_google' });
 
   const [authMethod, setAuthMethod] = useState<AuthMethod>('password');
@@ -33,158 +33,102 @@ export default function SignUpScreen(): React.ReactElement {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [otpCode, setOtpCode] = useState('');
-  const [otpPassword, setOtpPassword] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const switchTab = (method: AuthMethod) => {
+  const switchTab = (method: AuthMethod): void => {
     setAuthMethod(method);
     setOtpStage('send');
     setOtpCode('');
     setOtpPassword('');
   };
 
-  const handlePasswordSignUp = async () => {
-    if (fetchStatus !== 'idle') return;
+  const handlePasswordSignUp = async (): Promise<void> => {
+    if (!isLoaded || loading) return;
     setLoading(true);
     try {
-      console.log('[SignUp/pw] create() email=', email.trim());
-      const { error: createError } = await signUp.create({ emailAddress: email.trim(), password });
-      console.log('[SignUp/pw] create() status=', signUp.status, 'error=', JSON.stringify(createError));
-      if (createError) {
-        const code = clerkCode(createError);
-        console.log('[SignUp/pw] create error code=', code);
-        if (code === 'form_identifier_exists' || code === 'form_identifier_taken' || code.includes('exists')) {
-          Alert.alert('Account exists', 'An account with this email already exists. Please sign in instead.', [
-            { text: 'Sign In', onPress: () => router.replace('/(auth)/login') },
-          ]);
-          return;
-        }
-        Alert.alert('Sign up failed', clerkMsg(createError, 'Please check your details.'));
-        return;
-      }
-      console.log('[SignUp/pw] sending email code');
-      const { error: emailError } = await signUp.verifications.sendEmailCode();
-      console.log('[SignUp/pw] sendEmailCode done, error=', JSON.stringify(emailError));
-      if (emailError) {
-        Alert.alert('Sign up failed', clerkMsg(emailError, 'Could not send verification code.'));
-        return;
-      }
+      await signUp.create({ emailAddress: email.trim(), password });
+      await signUp.prepareEmailAddressVerification({ strategy: 'email_code' });
       router.push('/(auth)/verify-email');
     } catch (err) {
-      console.log('[SignUp/pw] caught=', err);
+      const code = clerkCode(err);
+      if (code === 'form_identifier_exists' || code === 'form_identifier_taken' || code.includes('exists')) {
+        Alert.alert('Account exists', 'An account with this email already exists. Please sign in instead.', [
+          { text: 'Sign In', onPress: () => router.replace('/(auth)/login') },
+        ]);
+        return;
+      }
       Alert.alert('Sign up failed', clerkMsg(err, 'Please check your details.'));
     } finally {
       setLoading(false);
     }
   };
 
-  const handleOtpSignUp = async () => {
-    if (fetchStatus !== 'idle') return;
+  const handleOtpSignUp = async (): Promise<void> => {
+    if (!isLoaded || loading) return;
     setLoading(true);
     try {
-      console.log('[SignUp/otp] create() email=', email.trim());
-      const { error: createError } = await signUp.create({ emailAddress: email.trim() });
-      console.log('[SignUp/otp] create() status=', signUp.status, 'error=', JSON.stringify(createError));
-      if (createError) {
-        const code = clerkCode(createError);
-        console.log('[SignUp/otp] create error code=', code);
-        if (code === 'form_identifier_exists' || code === 'form_identifier_taken' || code.includes('exists')) {
-          Alert.alert('Account exists', 'An account with this email already exists. Please sign in instead.', [
-            { text: 'Sign In', onPress: () => router.replace('/(auth)/login') },
-          ]);
-          return;
-        }
-        Alert.alert('Sign up failed', clerkMsg(createError, 'Please try again.'));
-        return;
-      }
-      console.log('[SignUp/otp] sending email code');
-      const { error: emailError } = await signUp.verifications.sendEmailCode();
-      console.log('[SignUp/otp] sendEmailCode done, error=', JSON.stringify(emailError));
-      if (emailError) {
-        Alert.alert('Sign up failed', clerkMsg(emailError, 'Could not send verification code.'));
-        return;
-      }
+      await signUp.create({ emailAddress: email.trim() });
+      await signUp.prepareEmailAddressVerification({ strategy: 'email_code' });
       setOtpStage('verify');
     } catch (err) {
-      console.log('[SignUp/otp] caught=', err);
+      const code = clerkCode(err);
+      if (code === 'form_identifier_exists' || code === 'form_identifier_taken' || code.includes('exists')) {
+        Alert.alert('Account exists', 'An account with this email already exists. Please sign in instead.', [
+          { text: 'Sign In', onPress: () => router.replace('/(auth)/login') },
+        ]);
+        return;
+      }
       Alert.alert('Sign up failed', clerkMsg(err, 'Please try again.'));
     } finally {
       setLoading(false);
     }
   };
 
-  const handleVerifyOtpSignUp = async () => {
-    if (fetchStatus !== 'idle') return;
+  const handleVerifyOtpSignUp = async (): Promise<void> => {
+    if (!isLoaded || loading) return;
     setLoading(true);
     try {
-      console.log('[SignUp/otp] verifyEmailCode() signUp.status=', signUp.status);
-      const { error } = await signUp.verifications.verifyEmailCode({ code: otpCode.trim() });
-      console.log('[SignUp/otp] verifyEmailCode() done, signUp.status=', signUp.status, 'error=', JSON.stringify(error));
-      if (error) {
-        const code = clerkCode(error);
-        console.log('[SignUp/otp] verify error code=', code);
-        if (code.includes('already') || code.includes('verified')) {
-          Alert.alert('Already verified', 'Your email is already verified. Please sign in.', [
-            { text: 'Sign In', onPress: () => router.replace('/(auth)/login') },
-          ]);
-          return;
-        }
-        Alert.alert('Verification failed', clerkMsg(error, 'Invalid or expired code.'));
+      const result = await signUp.attemptEmailAddressVerification({ code: otpCode.trim() });
+      if (result.status === 'complete') {
+        await setActive({ session: result.createdSessionId });
+        router.replace('/');
         return;
       }
-      if (signUp.status === 'complete') {
-        console.log('[SignUp/otp] complete, session=', signUp.createdSessionId);
-        await setActive({ session: signUp.createdSessionId });
-        router.replace('/');
-      } else if (signUp.status === 'missing_requirements') {
-        console.log('[SignUp/otp] missing_requirements, missingFields=', signUp.missingFields);
-        const missing = signUp.missingFields ?? [];
+      if (result.status === 'missing_requirements') {
+        const missing: string[] = (signUp as unknown as { missingFields?: string[] }).missingFields ?? [];
+        const prefix = (email.split('@')[0].replace(/[^a-z0-9]/gi, '') || 'user').slice(0, 15);
+        const updates: Record<string, string> = {};
+        if (missing.includes('username')) updates.username = `${prefix}${Math.floor(1000 + Math.random() * 9000)}`;
+        if (missing.includes('first_name')) updates.firstName = prefix;
+        if (missing.includes('last_name')) updates.lastName = 'User';
         if (missing.includes('password')) {
-          // Email verified but instance requires a password — collect it inline
-          setOtpStage('set-password');
-        } else {
-          Alert.alert('Sign up incomplete', `Status: ${signUp.status}. Missing: ${missing.join(', ')}`);
+          updates.password = Array.from({ length: 24 }, () => '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('') + 'Aa1!';
         }
-      } else {
-        console.log('[SignUp/otp] unexpected status=', signUp.status);
-        Alert.alert('Sign up incomplete', `Status: ${signUp.status}. Please contact support.`);
+        if (Object.keys(updates).length > 0) await signUp.update(updates);
+        if (signUp.status === 'complete') {
+          await setActive({ session: signUp.createdSessionId });
+          router.replace('/');
+          return;
+        }
+        Alert.alert('Sign up incomplete', 'Could not complete account setup. Please try again.');
+        return;
       }
+      Alert.alert('Sign up incomplete', `Status: ${result.status}. Please contact support.`);
     } catch (err) {
-      console.log('[SignUp/otp] caught=', err);
+      const code = clerkCode(err);
+      if (code.includes('already') || code.includes('verified')) {
+        Alert.alert('Already verified', 'Your email is already verified. Please sign in.', [
+          { text: 'Sign In', onPress: () => router.replace('/(auth)/login') },
+        ]);
+        return;
+      }
       Alert.alert('Verification failed', clerkMsg(err, 'Invalid or expired code.'));
     } finally {
       setLoading(false);
     }
   };
 
-  const handleSetOtpPassword = async () => {
-    if (fetchStatus !== 'idle') return;
-    setLoading(true);
-    try {
-      const prefix = email.split('@')[0];
-      const missing = signUp.missingFields ?? [];
-      const updates: Record<string, string> = { password: otpPassword };
-      if (missing.includes('first_name')) updates.firstName = prefix;
-      if (missing.includes('last_name')) updates.lastName = 'User';
-      if (missing.includes('username')) updates.username = prefix;
-      console.log('[SignUp/otp] update() missing=', missing, 'autoFillKeys=', Object.keys(updates));
-      await signUp.update(updates);
-      console.log('[SignUp/otp] update() done, signUp.status=', signUp.status);
-      if (signUp.status === 'complete') {
-        await setActive({ session: signUp.createdSessionId });
-        router.replace('/');
-      } else {
-        Alert.alert('Sign up incomplete', `Status: ${signUp.status ?? 'unknown'}. Please contact support.`);
-      }
-    } catch (err) {
-      console.log('[SignUp/otp] setPassword caught=', err);
-      Alert.alert('Sign up failed', clerkMsg(err, 'Could not set password. Please try again.'));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleGoogle = async () => {
+  const handleGoogle = async (): Promise<void> => {
     setLoading(true);
     try {
       const { createdSessionId, setActive: setActiveOAuth } = await startOAuthFlow({
@@ -277,8 +221,7 @@ export default function SignUpScreen(): React.ReactElement {
           {/* OTP sign-up */}
           {authMethod === 'otp' && (
             <View style={{ gap: 12 }}>
-              {otpStage !== 'set-password' && (
-                <View>
+              <View>
                   <Text style={{ color: '#cbd5e1', fontSize: 12, fontWeight: '600', marginBottom: 6 }}>EMAIL</Text>
                   <TextInput
                     value={email}
@@ -292,7 +235,6 @@ export default function SignUpScreen(): React.ReactElement {
                     style={{ backgroundColor: 'rgba(0,0,0,0.3)', borderRadius: 10, borderWidth: 1, borderColor: 'rgba(255,255,255,0.15)', color: otpStage === 'verify' ? '#64748b' : '#ffffff', paddingHorizontal: 14, paddingVertical: 12, fontSize: 15 }}
                   />
                 </View>
-              )}
               {otpStage === 'verify' && (
                 <View>
                   <Text style={{ color: '#cbd5e1', fontSize: 12, fontWeight: '600', marginBottom: 6 }}>VERIFICATION CODE</Text>
@@ -329,32 +271,6 @@ export default function SignUpScreen(): React.ReactElement {
                   </TouchableOpacity>
                   <TouchableOpacity onPress={() => { setOtpStage('send'); setOtpCode(''); }} style={{ paddingVertical: 10, alignItems: 'center' }}>
                     <Text style={{ color: '#94a3b8', fontSize: 13 }}>← Back</Text>
-                  </TouchableOpacity>
-                </View>
-              )}
-              {otpStage === 'set-password' && (
-                <View style={{ gap: 12 }}>
-                  <Text style={{ color: '#94a3b8', fontSize: 12, textAlign: 'center' }}>
-                    Email verified! Set a password to complete your account.
-                  </Text>
-                  <View>
-                    <Text style={{ color: '#cbd5e1', fontSize: 12, fontWeight: '600', marginBottom: 6 }}>PASSWORD</Text>
-                    <TextInput
-                      value={otpPassword}
-                      onChangeText={setOtpPassword}
-                      placeholder="min. 8 characters"
-                      placeholderTextColor="#475569"
-                      secureTextEntry
-                      autoComplete="new-password"
-                      style={{ backgroundColor: 'rgba(0,0,0,0.3)', borderRadius: 10, borderWidth: 1, borderColor: '#09b6e8', color: '#ffffff', paddingHorizontal: 14, paddingVertical: 12, fontSize: 15 }}
-                    />
-                  </View>
-                  <TouchableOpacity
-                    onPress={() => void handleSetOtpPassword()}
-                    disabled={loading || otpPassword.length < 8}
-                    style={{ backgroundColor: loading || otpPassword.length < 8 ? '#1e40af' : '#3b74f5', borderRadius: 12, paddingVertical: 14, alignItems: 'center' }}
-                  >
-                    {loading ? <ActivityIndicator color="#ffffff" /> : <Text style={{ color: '#ffffff', fontWeight: '700', fontSize: 15 }}>Complete Sign Up</Text>}
                   </TouchableOpacity>
                 </View>
               )}

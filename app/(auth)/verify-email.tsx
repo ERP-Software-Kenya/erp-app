@@ -14,68 +14,69 @@ function clerkMsg(error: unknown, fallback: string): string {
 
 export default function VerifyEmailScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
-  const { signUp, setActive, fetchStatus } = useSignUp();
+  const { signUp, setActive, isLoaded } = useSignUp();
   const [code, setCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [resending, setResending] = useState(false);
 
-  const handleVerify = async () => {
-    if (fetchStatus !== 'idle') return;
+  const handleVerify = async (): Promise<void> => {
+    if (!isLoaded || loading) return;
     setLoading(true);
     try {
-      console.log('[VerifyEmail] verifyEmailCode() start, signUp.status=', signUp.status);
-      const { error } = await signUp.verifications.verifyEmailCode({ code: code.trim() });
-      console.log('[VerifyEmail] verifyEmailCode() done, signUp.status=', signUp.status, 'error=', JSON.stringify(error));
-      if (error) {
-        const errCode = (error as { errors?: { code?: string }[] })?.errors?.[0]?.code ?? '';
-        console.log('[VerifyEmail] error code=', errCode);
-        // Email already verified — account exists, redirect to sign-in
-        if (errCode.includes('already') || errCode.includes('verified')) {
-          Alert.alert('Already verified', 'Your email is already verified. Please sign in instead.', [
-            { text: 'Sign In', onPress: () => router.replace('/(auth)/login') },
-          ]);
-          return;
-        }
-        Alert.alert('Verification failed', clerkMsg(error, 'Invalid or expired code.'));
+      const result = await signUp.attemptEmailAddressVerification({ code: code.trim() });
+      if (result.status === 'complete') {
+        await setActive({ session: result.createdSessionId });
+        router.replace('/');
         return;
       }
-      if (signUp.status === 'complete') {
-        console.log('[VerifyEmail] complete, session=', signUp.createdSessionId);
-        await setActive({ session: signUp.createdSessionId });
-        router.replace('/');
-      } else {
-        console.log('[VerifyEmail] unexpected status=', signUp.status);
-        Alert.alert('Not done', 'Additional steps are required. Please contact your administrator.');
+      if (result.status === 'missing_requirements') {
+        const missing: string[] = (signUp as unknown as { missingFields?: string[] }).missingFields ?? [];
+        const prefix = ((signUp.emailAddress ?? '').split('@')[0].replace(/[^a-z0-9]/gi, '') || 'user').slice(0, 15);
+        const updates: Record<string, string> = {};
+        if (missing.includes('username')) updates.username = `${prefix}${Math.floor(1000 + Math.random() * 9000)}`;
+        if (missing.includes('first_name')) updates.firstName = prefix;
+        if (missing.includes('last_name')) updates.lastName = 'User';
+        if (missing.includes('password')) {
+          updates.password = Array.from({ length: 24 }, () => '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('') + 'Aa1!';
+        }
+        if (Object.keys(updates).length > 0) await signUp.update(updates);
+        if (signUp.status === 'complete') {
+          await setActive({ session: signUp.createdSessionId });
+          router.replace('/');
+          return;
+        }
+        Alert.alert('Sign up incomplete', 'Could not complete account setup. Please try again.');
+        return;
       }
+      Alert.alert('Not done', `Additional steps required. Please contact support.`);
     } catch (err) {
-      console.log('[VerifyEmail] caught error=', err);
+      const errCode = (err as { errors?: { code?: string }[] })?.errors?.[0]?.code ?? '';
+      if (errCode.includes('already') || errCode.includes('verified')) {
+        Alert.alert('Already verified', 'Your email is already verified. Please sign in instead.', [
+          { text: 'Sign In', onPress: () => router.replace('/(auth)/login') },
+        ]);
+        return;
+      }
       Alert.alert('Verification failed', clerkMsg(err, 'Invalid or expired code.'));
     } finally {
       setLoading(false);
     }
   };
 
-  const handleResend = async () => {
-    if (fetchStatus !== 'idle') return;
+  const handleResend = async (): Promise<void> => {
+    if (!isLoaded || resending) return;
     setResending(true);
     try {
-      console.log('[VerifyEmail] resend sendEmailCode() start');
-      const { error } = await signUp.verifications.sendEmailCode();
-      console.log('[VerifyEmail] resend done, error=', JSON.stringify(error));
-      if (error) {
-        const errCode = (error as { errors?: { code?: string }[] })?.errors?.[0]?.code ?? '';
-        if (errCode.includes('already') || errCode.includes('verified')) {
-          Alert.alert('Already verified', 'Your email is already verified. Please sign in instead.', [
-            { text: 'Sign In', onPress: () => router.replace('/(auth)/login') },
-          ]);
-          return;
-        }
-        Alert.alert('Error', clerkMsg(error, 'Could not resend code.'));
-        return;
-      }
+      await signUp.prepareEmailAddressVerification({ strategy: 'email_code' });
       Alert.alert('Code sent', 'A new verification code has been sent to your email.');
     } catch (err) {
-      console.log('[VerifyEmail] resend caught error=', err);
+      const errCode = (err as { errors?: { code?: string }[] })?.errors?.[0]?.code ?? '';
+      if (errCode.includes('already') || errCode.includes('verified')) {
+        Alert.alert('Already verified', 'Your email is already verified. Please sign in instead.', [
+          { text: 'Sign In', onPress: () => router.replace('/(auth)/login') },
+        ]);
+        return;
+      }
       Alert.alert('Error', clerkMsg(err, 'Could not resend code.'));
     } finally {
       setResending(false);

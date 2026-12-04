@@ -1,13 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, Alert, ActivityIndicator, KeyboardAvoidingView,
   Platform, ScrollView,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
-import { loginApi } from '../../src/api/auth.api';
-import { useAuthStore, parseJwtPayload } from '../../src/store/auth.store';
-import { authStorage } from '../../src/api/client';
 import { useSignIn, useOAuth } from '@clerk/expo';
 import * as Linking from 'expo-linking';
 
@@ -19,14 +16,14 @@ function clerkMsg(error: unknown, fallback: string): string {
   const first = e?.errors?.[0];
   if (first?.longMessage) return first.longMessage;
   if (first?.code === 'form_password_incorrect') return 'Password is incorrect. Please try again.';
-  if (first?.code === 'form_identifier_not_found') return "No account found with that email.";
+  if (first?.code === 'form_identifier_not_found') return 'No account found with that email.';
   if (first?.message) return first.message;
   return (error as Error)?.message || fallback;
 }
 
 export default function LoginScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
-  const { signIn, fetchStatus } = useSignIn();
+  const { signIn, setActive, isLoaded } = useSignIn();
   const { startOAuthFlow } = useOAuth({ strategy: 'oauth_google' });
 
   const [authMethod, setAuthMethod] = useState<AuthMethod>('password');
@@ -36,93 +33,45 @@ export default function LoginScreen(): React.ReactElement {
   const [otpCode, setOtpCode] = useState('');
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    if (authStorage.getString('session-expired')) {
-      authStorage.delete('session-expired');
-      Alert.alert('Session Expired', 'Your session has expired. Please sign in again.');
-    }
-  }, []);
-
-  const handleLogin = async (): Promise<void> => {
-  const switchTab = (method: AuthMethod) => {
+  const switchTab = (method: AuthMethod): void => {
     setAuthMethod(method);
     setOtpStage('send');
     setOtpCode('');
   };
 
-  const handlePasswordSignIn = async () => {
-    if (fetchStatus !== 'idle') return;
+  const handlePasswordSignIn = async (): Promise<void> => {
+    if (!isLoaded || loading) return;
     setLoading(true);
     try {
-      console.log('[Login] password() start, email=', email.trim());
-      const { error } = await signIn.password({ identifier: email.trim(), password });
-      console.log('[Login] password() done, status=', signIn.status, 'error=', JSON.stringify(error));
-      if (error) {
-        Alert.alert('Sign in failed', clerkMsg(error, 'Please check your credentials.'));
-        return;
-      }
-
-      if (signIn.status === 'complete') {
-        console.log('[Login] status=complete, finalizing');
-        await signIn.finalize();
+      const result = await signIn.create({ strategy: 'password', identifier: email.trim(), password });
+      if (result.status === 'complete') {
+        await setActive({ session: result.createdSessionId });
         router.replace('/');
         return;
       }
-
-      if (signIn.status === 'needs_second_factor' || signIn.status === 'needs_client_trust') {
-        console.log('[Login] status=', signIn.status, ', calling sendEmailCode()');
-        const { error: mfaError } = await signIn.mfa.sendEmailCode();
-        console.log('[Login] sendEmailCode() done, status=', signIn.status, 'mfaError=', JSON.stringify(mfaError));
-        if (mfaError) {
-          if (signIn.status === 'complete') {
-            console.log('[Login] status=complete after sendEmailCode error, finalizing');
-            await signIn.finalize();
-            router.replace('/');
-            return;
-          }
-          const errCode = (mfaError as { errors?: { code?: string }[] })?.errors?.[0]?.code ?? '';
-          console.log('[Login] mfaError code=', errCode);
-          // "already verified" — second factor was already verified in a prior attempt
-          if (errCode.includes('already') || errCode.includes('verified')) {
-            console.log('[Login] "already verified" — trying finalize()');
-            try {
-              await signIn.finalize();
-              console.log('[Login] finalize() succeeded');
-              router.replace('/');
-            } catch (finalizeErr) {
-              console.log('[Login] finalize() failed=', finalizeErr, '— sending fresh code');
-              const { error: resendErr } = await signIn.mfa.sendEmailCode().catch(e => ({ error: e }));
-              console.log('[Login] resend result=', JSON.stringify(resendErr));
-              router.push('/(auth)/verify-second-factor');
-            }
-            return;
-          }
-          Alert.alert('Sign in failed', clerkMsg(mfaError, 'Could not send verification code.'));
-          return;
+      if (result.status === 'needs_second_factor') {
+        const emailFactor = result.supportedSecondFactors?.find(
+          (f) => f.strategy === 'email_code',
+        ) as { strategy: 'email_code'; emailAddressId: string } | undefined;
+        if (emailFactor?.emailAddressId) {
+          await signIn.prepareSecondFactor({ strategy: 'email_code', emailAddressId: emailFactor.emailAddressId });
         }
-        console.log('[Login] sendEmailCode() OK, navigating to verify-second-factor');
         router.push('/(auth)/verify-second-factor');
         return;
       }
-
-      Alert.alert('Sign in failed', `Unexpected status: ${signIn.status}`);
+      Alert.alert('Sign in failed', `Unexpected status: ${result.status}`);
     } catch (err) {
-      console.log('[Login] caught error=', err);
       Alert.alert('Sign in failed', clerkMsg(err, 'Please check your credentials.'));
     } finally {
       setLoading(false);
     }
   };
 
-  const handleSendOtp = async () => {
-    if (fetchStatus !== 'idle') return;
+  const handleSendOtp = async (): Promise<void> => {
+    if (!isLoaded || loading) return;
     setLoading(true);
     try {
-      const { error } = await signIn.emailCode.sendCode({ emailAddress: email.trim() });
-      if (error) {
-        Alert.alert('Failed to send code', clerkMsg(error, 'Please try again.'));
-        return;
-      }
+      await signIn.create({ strategy: 'email_code', identifier: email.trim() });
       setOtpStage('verify');
     } catch (err) {
       Alert.alert('Failed to send code', clerkMsg(err, 'Please try again.'));
@@ -131,28 +80,21 @@ export default function LoginScreen(): React.ReactElement {
     }
   };
 
-  const handleVerifyOtp = async () => {
-    if (fetchStatus !== 'idle') return;
+  const handleVerifyOtp = async (): Promise<void> => {
+    if (!isLoaded || loading) return;
     setLoading(true);
     try {
-      const { error } = await signIn.emailCode.verifyCode({ code: otpCode.trim() });
-      if (error) {
-        Alert.alert('Verification failed', clerkMsg(error, 'Invalid or expired code.'));
-        return;
-      }
-
-      if (signIn.status === 'complete') {
-        await signIn.finalize();
+      const result = await signIn.attemptFirstFactor({ strategy: 'email_code', code: otpCode.trim() });
+      if (result.status === 'complete') {
+        await setActive({ session: result.createdSessionId });
         router.replace('/');
         return;
       }
-
-      if (signIn.status === 'needs_second_factor') {
+      if (result.status === 'needs_second_factor') {
         router.push('/(auth)/verify-second-factor');
         return;
       }
-
-      Alert.alert('Verification failed', `Unexpected status: ${signIn.status}`);
+      Alert.alert('Verification failed', `Unexpected status: ${result.status}`);
     } catch (err) {
       Alert.alert('Verification failed', clerkMsg(err, 'Invalid or expired code.'));
     } finally {
@@ -160,7 +102,7 @@ export default function LoginScreen(): React.ReactElement {
     }
   };
 
-  const handleGoogle = async () => {
+  const handleGoogle = async (): Promise<void> => {
     setLoading(true);
     try {
       const { createdSessionId, setActive: setActiveOAuth } = await startOAuthFlow({
